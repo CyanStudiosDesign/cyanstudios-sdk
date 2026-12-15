@@ -1,25 +1,61 @@
 export type RecordId = string | number;
-export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+export type Json =
+  null | boolean | number | string | Json[] | { [key: string]: Json };
 export type FilterValue = string | number | boolean | null;
-/** Backend accepts exactly one operator per field, ANDed across fields. */
-export type FieldFilter =
-  | { eq: FilterValue } | { ne: FilterValue }
-  | { gt: FilterValue } | { gte: FilterValue }
-  | { lt: FilterValue } | { lte: FilterValue }
-  | { contains: string } | { in: FilterValue[] } | { isnull: boolean };
+/** Filter objects AND their fields; $and/$or nest explicit groups (five levels). */
+export type FieldFilter = Partial<{
+  eq: FilterValue;
+  ne: FilterValue;
+  gt: FilterValue;
+  gte: FilterValue;
+  lt: FilterValue;
+  lte: FilterValue;
+  contains: string;
+  starts_with: string;
+  ends_with: string;
+  in: FilterValue[];
+  not_in: FilterValue[];
+  isnull: boolean;
+}>;
+export interface Filter {
+  $and?: Filter[];
+  $or?: Filter[];
+  [field: string]: FieldFilter | Filter[] | undefined;
+}
 export interface RequestOptions {
   signal?: AbortSignal;
   timeout?: number;
   headers?: HeadersInit;
 }
-export interface ListOptions extends RequestOptions {
+export interface GetOptions extends RequestOptions {
+  select?: string | readonly string[];
+  expand?: string | readonly string[];
+}
+export interface NestedOperation {
+  connect?: RecordId[];
+  disconnect?: RecordId[];
+  create?: Record<string, unknown>[];
+  update?: { id: RecordId; values: Record<string, unknown> }[];
+  delete?: RecordId[];
+}
+export type RelatedWrite =
+  | { create: Record<string, unknown> }
+  | { id: RecordId; update: Record<string, unknown> };
+export interface RoleMembership {
+  role: string;
+  name: string;
+  scope: string;
+}
+export interface ListOptions extends GetOptions {
+  cursor?: string;
   page?: number;
   perPage?: number;
   sort?: string | readonly string[];
-  filter?: Record<string, FieldFilter>;
+  filter?: Filter;
   q?: string;
 }
 export interface Page<T> {
+  nextCursor?: string;
   items: T[];
   page: number;
   perPage: number;
@@ -27,9 +63,16 @@ export interface Page<T> {
   totalPages: number;
 }
 /** Writes return an ID and message; they do not return the full record. */
-export interface MutationResult { id: number; message: string }
-export type BulkOperation = 'create' | 'read' | 'update' | 'delete';
-export interface BulkResult<T> { operation: BulkOperation; count: number; items: T[] }
+export interface MutationResult {
+  id: number;
+  message: string;
+}
+export type BulkOperation = "create" | "read" | "update" | "delete";
+export interface BulkResult<T> {
+  operation: BulkOperation;
+  count: number;
+  items: T[];
+}
 export interface User {
   id: string;
   email: string;
@@ -48,8 +91,14 @@ export interface AuthSession {
   token_type: string;
   user?: User;
 }
-export interface SigninResult extends AuthSession { user: User }
-export interface SignupData { email: string; password: string; metadata?: Record<string, Json> }
+export interface SigninResult extends AuthSession {
+  user: User;
+}
+export interface SignupData {
+  email: string;
+  password: string;
+  metadata?: Record<string, Json>;
+}
 export interface SessionInfo {
   id: string;
   user_id: string;
@@ -58,7 +107,10 @@ export interface SessionInfo {
   expires_at: string;
   revoked_at?: string;
 }
-export interface Message { message: string }
+export interface Message {
+  message: string;
+  redirect_to?: string;
+}
 export interface ClientOptions {
   fetch?: typeof globalThis.fetch;
   headers?: HeadersInit;
@@ -69,7 +121,40 @@ export interface ClientOptions {
   /** Proactively rotate expired access tokens. Defaults to true. */
   autoRefresh?: boolean;
 }
-export interface FileTarget { collection: string; recordId: RecordId; field: string }
-export interface FileMetadata { id: string; filename: string; mime_type: string; size: number }
+export interface FileTarget {
+  collection: string;
+  recordId: RecordId;
+  field: string;
+}
+export interface FileMetadata {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size: number;
+}
 export interface StoredFile extends FileMetadata, FileTarget {}
-export interface UploadOptions extends FileTarget, RequestOptions { filename?: string }
+export interface UploadOptions extends FileTarget, RequestOptions {
+  filename?: string;
+}
+
+export interface RealtimeEvent<T = Record<string, unknown>> {
+  type: "create" | "update" | "delete" | "resync";
+  collection: string;
+  id?: RecordId;
+  record?: T | null;
+  reason?: string;
+}
+export interface SubscribeOptions {
+  id?: RecordId;
+  signal?: AbortSignal;
+  onError?: (error: unknown) => void;
+}
+export interface BucketObject {
+  id: string;
+  bucket_id: string;
+  owner_id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+}

@@ -2,7 +2,7 @@
 
 The application client for Cyan Backend, published as `@cyanstudios/sdk`.
 Works with modern browsers and Node.js 22+. Zero runtime dependencies, ESM and
-CommonJS builds, and TypeScript declarations. Compatible with the Cyan v0.1.1
+CommonJS builds, and TypeScript declarations. Compatible with the Cyan v0.3.0
 backend API. This package does not install or run the backend.
 
 ```sh
@@ -255,7 +255,7 @@ From `cyan/sdk/`:
 npm ci
 npm test
 npm pack
-npm publish ./cyanstudios-sdk-0.1.0.tgz --access public
+npm publish ./cyanstudios-sdk-0.3.0.tgz --access public
 ```
 
 Publishing requires npm authentication and permission to publish `@cyanstudios/sdk`.
@@ -263,3 +263,177 @@ The `prepack` hook builds JavaScript and declarations from `src/`; it does not
 rebuild or publish the backend. Package contents include compiled ESM/CommonJS,
 types, source maps, original TypeScript sources, this README and the license.
 Bump the package version before each subsequent npm release.
+
+## Relationships and role memberships (backend v0.2.0+)
+
+Use the foreign-key column name for a forward relationship, and
+`<child_collection>_<foreign_key_column>` for its reverse relationship. Inspect
+relationship names in the dashboard. Expansion returns data under `expand` and
+checks the related collection's permissions and field restrictions.
+
+```ts
+const posts = await cyan.list('posts', { expand: ['author_id'] });
+const order = await cyan.get('orders', 1, { expand: 'order_items_order_id' });
+
+// Create a related author and post in one transaction.
+await cyan.create('posts', {
+  title: 'Hello',
+  author_id: { create: { name: 'Alex' } },
+});
+
+// Create an order and children atomically. Update/delete existing children
+// through their own policies; the server also checks their parent link.
+await cyan.create('orders', {
+  name: 'Order 1',
+  $relations: {
+    order_items_order_id: { create: [{ quantity: 2, product_id: 123 }] },
+  },
+});
+await cyan.update('orders', 1, {
+  $relations: {
+    order_items_order_id: {
+      update: [{ id: 2, values: { quantity: 3 } }],
+      delete: [3],
+    },
+  },
+});
+
+// Reset selected fields to their SQL defaults.
+await cyan.update('products', 123, { $defaults: ['status'] });
+const memberships = await auth.memberships(cyan); // Current user's role/name/scope.
+```
+
+Nested mutations apply to single-record create/update, with a maximum of three
+levels and 100 records. Bulk calls remain one collection/operation per batch.
+Expansion is limited to three levels, 100 records per relation and 500 expanded
+records overall. It is not a replacement for pagination on large child collections.
+Scoped role assignment and policy administration remain admin-only operations.
+
+## Backend v0.3 developer features
+
+```ts
+await cyan.list('products', {
+  filter: { $or: [{ price: { gte: 10, lte: 100 } }, { name: { starts_with: 'A' } }] },
+});
+// Use the relationship alias returned by the collection relationships endpoint.
+await cyan.connect('projects', 1, 'project_tags_tag_id_via_project_id', [3, 4]);
+await cyan.disconnect('projects', 1, 'project_tags_tag_id_via_project_id', [3]);
+const project = await cyan.get('projects', 1, { expand: 'project_tags_tag_id_via_project_id' });
+
+// Enable passwordless login, configure SMTP and approve this exact URL first.
+await auth.requestMagicLink(cyan, 'alex@example.com', 'https://app.example.com/auth/callback');
+// In your callback: consume the fragment once, then remove it from browser history.
+const token = new URLSearchParams(window.location.hash.slice(1)).get('token');
+window.history.replaceState(null, '', window.location.pathname + window.location.search);
+if (token) await auth.confirmMagicLink(cyan, token);
+
+await auth.requestPasswordReset(cyan, 'alex@example.com', {
+  redirectTo: 'https://app.example.com/auth/callback',
+});
+```
+
+Passwordless login supports existing active accounts and verified new-account creation when backend registration is enabled. Confirmation sets
+this client's in-memory session; use the existing session persistence pattern to
+retain it across reloads. Never log the email token or put access/refresh tokens into
+URLs. All nested filter branches and junction/target operations remain subject to
+server permissions. Junction connect/disconnect operates atomically with the parent
+PATCH; duplicate connections return a conflict.
+
+
+## Backend v0.4 helpers
+
+```ts
+// Native text/UUID/composite primary keys use the keyed API.
+const product = await cyan.getByKey('products', { tenant: 'acme', sku: 'shirt' });
+await cyan.updateByKey('products', { tenant: 'acme', sku: 'shirt' }, { price: 999 });
+await cyan.upsert('products', { tenant: 'acme', sku: 'shirt', price: 999 }, {
+  onConflict: ['tenant', 'sku'],
+}); // Requires both create and update permission.
+
+const page = await cyan.listPage('products', { select: ['id', 'name'], cursor: 'start' });
+if (page.nextCursor) await cyan.listPage('products', { cursor: page.nextCursor });
+// Cursor pagination uses ascending stable integer id, including on custom-PK tables.
+
+const assets = storage.bucket(cyan, 'assets'); // Create/configure the bucket in dashboard first.
+const file = await assets.upload(image, { filename: 'avatar.png' });
+const download = await assets.download(file.id); // Authenticated private download.
+const signed = await assets.signedUrl(file.id, 60); // Shareable bearer URL, max 900s.
+await assets.delete(file.id); // Revokes signed downloads immediately.
+
+const unsubscribe = cyan.subscribe('products', async event => {
+  if (event.type === 'resync') {
+    const latest = await cyan.list('products'); // Replace local snapshot.
+  } else if (event.type === 'delete') {
+    // Remove event.id from local state.
+  } else {
+    // Merge event.record by id.
+  }
+}, { onError: console.error });
+// On component cleanup:
+unsubscribe();
+```
+
+Realtime follows current backend read/field rules, sends only committed changes,
+and reconnects with backoff. Refetch on every resync (including the initial one and
+periodic permission refresh); there is no durable replay or presence/broadcast.
+Request a sufficient paginated snapshot for your application rather than assuming
+one list request contains all records. A browser URL without auth headers cannot
+serve as a private download; use download() or a short-lived signed URL.
+
+```ts
+// Begin login from a user action. Requires configured provider credentials,
+// enabled login and an exact approved callback in backend Sign-in Settings.
+const redirect = 'https://app.example.com/auth/callback';
+const pending = await auth.prepareOAuth(cyan, 'google', redirect); // Or 'github'.
+sessionStorage.setItem('cyan.oauth.verifier', pending.verifier);
+window.location.assign(pending.url);
+
+// In the callback page:
+const token = new URLSearchParams(location.hash.slice(1)).get('token');
+const verifier = sessionStorage.getItem('cyan.oauth.verifier');
+history.replaceState(null, '', location.pathname + location.search);
+sessionStorage.removeItem('cyan.oauth.verifier');
+if (token && verifier) await auth.exchangeOAuth(cyan, token, verifier);
+```
+
+OAuth installs the ordinary in-memory SDK session; use the existing auth.onChange
+persistence pattern across reloads. Never log handoff/session tokens or expose
+provider secrets. Existing accounts are not automatically linked by matching email.
+
+
+## Backend project code (`@cyanstudios/sdk/server`)
+
+SDK 0.5.0 provides typed definitions for Harbour project extensions API v1:
+
+```ts
+import { defineRoute } from '@cyanstudios/sdk/server';
+
+export default defineRoute({
+  method: 'POST',
+  path: '/notes',
+  auth: 'user',
+  handler(ctx) {
+    const input = ctx.request.json<{ title: string }>();
+    if (!input.title?.trim()) ctx.fail(422, 'A title is required.');
+    const note = ctx.records.create('notes', { title: input.title.trim() });
+    return ctx.json(note, 201);
+  },
+});
+```
+
+Place this in a Harbour project's functions/ folder and run `cyan backend dev`.
+The collection must exist, and its create policy must permit the caller. This
+example assumes a notes collection with a title field; regenerate types with
+`cyan backend types` after schema changes. Generated global HarbourDatabase
+metadata supplies collection names, record shapes, create/update inputs,
+primary keys and relationship metadata for autocomplete and agent inspection.
+
+`defineHook`, `defineAuthHook` and `defineJob` cover CRUD, authentication and
+background handlers. The runtime provides synchronous `ctx.records`, storage
+metadata/signed URLs, durable `ctx.jobs.enqueue`, `ctx.config`, structured
+`ctx.log`, `ctx.user`, `ctx.transaction`, and explicit `ctx.asSystem()` access.
+Handlers may be async, but pending external promises have no event loop. There
+are no Node APIs, arbitrary npm dependencies, timers or fetch. This entrypoint is
+for trusted server code; browser applications should use the normal SDK client.
+Routes default to admin authentication. A handler's record writes commit together,
+and failed handlers roll back. Use durable jobs for external side effects.

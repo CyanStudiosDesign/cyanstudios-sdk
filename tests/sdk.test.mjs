@@ -178,3 +178,39 @@ test('abort signals and timeout cancel requests; CommonJS subpath exports load',
   assert.equal(typeof require('@cyanstudios/sdk/auth').auth.signin, 'function');
   assert.equal(typeof require('@cyanstudios/sdk/storage').storage.upload, 'function');
 });
+
+test('relationship queries and nested writes preserve backend payloads', async () => {
+  const calls=[];
+  const cyan=createClient('https://backend.test',{fetch:async(url,init)=>{calls.push({url,...init});return json({id:1,message:'saved'});}});
+  await cyan.list('posts',{expand:['author_id','comments_post_id']});
+  assert.equal(new URL(calls.at(-1).url).searchParams.get('expand'),'author_id,comments_post_id');
+  await cyan.get('posts',1,{expand:'author_id'});
+  assert.equal(new URL(calls.at(-1).url).searchParams.get('expand'),'author_id');
+  const data={title:'Hello',author_id:{create:{name:'Alex'}},$relations:{comments_post_id:{create:[{message:'First'}]}}};
+  await cyan.create('posts',data);assert.deepEqual(JSON.parse(calls.at(-1).body),data);
+  await cyan.update('posts',1,{$defaults:['title']});assert.deepEqual(JSON.parse(calls.at(-1).body),{$defaults:['title']});
+  await auth.memberships(cyan);assert.match(calls.at(-1).url,/api\/auth\/memberships$/);
+});
+
+test('nested filters, junction helpers and passwordless authentication match API contracts',async()=>{
+ const calls=[];const cyan=createClient('http://localhost:8080',{fetch:async(url,init)=>{calls.push({url,body:init.body?JSON.parse(init.body):undefined});if(url.endsWith('/magic/confirm'))return json(session({user:{id:'u',email:'a@example.com'},redirect_to:'https://app.example.com/callback'}));return json({message:'ok',id:1})}});
+ const filter={$or:[{price:{gte:10,lte:20}},{name:{starts_with:'A'}}]};await cyan.list('products',{filter});assert.deepEqual(JSON.parse(new URL(calls[0].url).searchParams.get('filter')),filter);
+ await cyan.connect('products',1,'product_tags_tag_id_via_product_id',[2]);assert.deepEqual(calls[1].body,{$relations:{product_tags_tag_id_via_product_id:{connect:[2]}}});
+ await cyan.disconnect('products',1,'product_tags_tag_id_via_product_id',[2]);assert.deepEqual(calls[2].body,{$relations:{product_tags_tag_id_via_product_id:{disconnect:[2]}}});
+ await auth.requestMagicLink(cyan,'a@example.com','https://app.example.com/callback');assert.deepEqual(calls[3].body,{email:'a@example.com',redirect_to:'https://app.example.com/callback'});
+ const result=await auth.confirmMagicLink(cyan,'one-time-token');assert.equal(result.redirect_to,'https://app.example.com/callback');assert.equal(cyan.getSession().access_token,'access');
+});
+
+test('custom keys, upsert, bucket signing and OAuth PKCE helpers',async()=>{
+ const calls=[];const cyan=createClient('http://localhost:8080',{fetch:async(url,init)=>{calls.push({url,body:init.body instanceof FormData?init.body:init.body?JSON.parse(init.body):undefined});if(url.endsWith('/sign'))return json({path:'/api/storage/v1/signed/object?expires=1&signature=test'});if(url.endsWith('/oauth/exchange'))return json(session({user:{id:'u'},redirect_to:'http://localhost:3000/callback'}));return json({id:1,message:'ok',created:true})}});
+ await cyan.getByKey('products',{sku:'blue',tenant:'a'});assert.deepEqual(calls[0].body,{operation:'read',key:{sku:'blue',tenant:'a'}});
+ await cyan.upsert('products',{sku:'blue',price:5},{onConflict:['sku']});assert.deepEqual(calls[1].body,{on_conflict:['sku'],values:{sku:'blue',price:5}});
+ const signed=await storage.bucket(cyan,'avatars').signedUrl('object',30);assert(signed.includes('/api/storage/v1/signed/object'));assert.deepEqual(calls[2].body,{expires_in:30});
+ const oauth=await auth.prepareOAuth(cyan,'google','http://localhost:3000/callback');const url=new URL(oauth.url);assert.equal(url.pathname,'/api/auth/oauth/google/start');assert.equal(url.searchParams.get('code_challenge').length,43);assert.equal(oauth.verifier.length,43);
+ await auth.exchangeOAuth(cyan,'handoff',oauth.verifier);assert.equal(cyan.getSession().access_token,'access');
+});
+
+test('realtime parses authorized events and stops without reconnecting',async()=>{
+ const events=[];let requests=0;let stop=()=>{};const cyan=createClient('http://localhost:8080',{fetch:async()=>{requests++;return new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('event: resync\ndata: {"collection":"products"}\n\nevent: create\ndata: {"collection":"products","id":1,"record":{"id":1}}\n\n'));controller.close()}}),{headers:{'Content-Type':'text/event-stream'}})}});
+ await new Promise((resolve,reject)=>{stop=cyan.subscribe('products',event=>{events.push(event);if(event.type==='create'){stop();resolve()}},{onError:reject})});assert.equal(events[0].type,'resync');assert.equal(events[1].record.id,1);assert.equal(requests,1);
+});

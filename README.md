@@ -437,3 +437,10 @@ are no Node APIs, arbitrary npm dependencies, timers or fetch. This entrypoint i
 for trusted server code; browser applications should use the normal SDK client.
 Routes default to admin authentication. A handler's record writes commit together,
 and failed handlers roll back. Use durable jobs for external side effects.
+
+## npm releases
+
+Bump the package and lockfile version in a release commit. The npm workflow
+tests, packs and installs the archive, then publishes the new version on a
+push to main. Configure the npm package's GitHub Actions trusted publisher to
+use the repository hosting this SDK and the workflow file `npm-release.yml`.

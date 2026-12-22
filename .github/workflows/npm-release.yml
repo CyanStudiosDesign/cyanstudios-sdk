@@ -1,0 +1,60 @@
+name: npm release
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Pack and install the release archive
+        run: |
+          npm pkg set "repository.type=git" "repository.url=git+https://github.com/$GITHUB_REPOSITORY.git"
+          mkdir release
+          npm pack --pack-destination release
+          npm install --ignore-scripts --prefix "$RUNNER_TEMP/cyan-install" "$PWD"/release/*.tgz
+          (cd "$RUNNER_TEMP/cyan-install" && node -e "$SMOKE_CHECK")
+        env:
+          SMOKE_CHECK: "require('@cyanstudios/sdk'); require('@cyanstudios/sdk/server')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: release/*.tgz
+
+  publish:
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+          path: release
+      - name: Publish a new package version
+        run: |
+          name="$(node -p 'require("./package.json").name')"
+          version="$(node -p 'require("./package.json").version')"
+          if npm view "$name@$version" version > /dev/null; then
+            echo "$name@$version is already published. Bump the package version for a new release."
+            exit 0
+          fi
+          npm publish release/*.tgz --access public

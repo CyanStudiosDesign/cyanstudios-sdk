@@ -13,6 +13,14 @@ export type CreateOf<C extends CollectionName> = Shape<C, 'create', Record<strin
 export type UpdateOf<C extends CollectionName> = Shape<C, 'update', Record<string, unknown>>;
 export interface RecordQuery { page?: number; perPage?: number; cursor?: string; sort?: string | readonly string[]; select?: string | readonly string[]; q?: string; filter?: Record<string, unknown> }
 export interface RecordPage<T> { items: T[]; page: number; perPage: number; totalItems: number; totalPages: number; nextCursor?: string }
+export interface ServerQuery {
+  select(fields: readonly string[]): this;
+  expand(...relations: string[]): this;
+  where(field: string, operator: string, value: unknown): this;
+  orderBy(field: string, direction?: 'asc' | 'desc'): this;
+  paginate(options?: { limit?: number; cursor?: string; page?: number }): RecordPage<Record<string, unknown>>;
+}
+export interface ServerDatabase { from(collection: string): ServerQuery }
 export type SystemCreateOf<C extends CollectionName> = Shape<C, 'systemCreate', CreateOf<C>>;
 export type SystemUpdateOf<C extends CollectionName> = Shape<C, 'systemUpdate', UpdateOf<C>>;
 export interface ServerRecords<System extends boolean = false> {
@@ -31,6 +39,7 @@ export interface ServerResponse<T = unknown> { status: number; body: T }
 export interface ServerContext<System extends boolean = false> {
  readonly user: ServerUser | null;
  readonly records: ServerRecords<System>;
+  readonly db: ServerDatabase;
  readonly request: { readonly method?: string; readonly path?: string; param(name: string): string; query(name: string): string; json<T = unknown>(): T };
  readonly storage: { get(id: string): ServerObject; list(bucket: string, page?: number): ServerObject[]; signedUrl(id: string, expiresIn?: number): string };
  readonly jobs: { /** Enqueues an existing enabled integration in this transaction. */ enqueue(integrationId: number, payload: JsonValue, runAt?: string): number };

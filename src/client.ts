@@ -13,6 +13,7 @@ import type {
   RealtimeEvent,
   SubscribeOptions,
 } from "./types.js";
+import { CollectionQuery } from "./query.js";
 
 export class CyanError extends Error {
   override readonly name = "CyanError";
@@ -353,6 +354,10 @@ export class CyanClient<
 
   private collection(name: string): string {
     return `/api/${identifier(name)}`;
+  }
+
+  from<K extends keyof Schema & string>(collection: K): CollectionQuery<Schema, K> {
+    return new CollectionQuery(this, collection);
   }
   private query(options: ListOptions, envelope: boolean): string {
     const query = new URLSearchParams();
